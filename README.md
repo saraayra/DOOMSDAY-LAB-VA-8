@@ -4,6 +4,7 @@
 **Course:** IKB21403 / IKB21303 — Vulnerability Analysis, UniKL
 **Target machine:** [Doomsday: 1](https://www.vulnhub.com/entry/doomsday-1,413/) (VulnHub)
 **Due date:** 26/12/2026
+**Status:** In progress — authentication bypass, data extraction and initial service enumeration complete; doomsday-device disable mechanism and flag retrieval still outstanding.
 
 ## 1. Objective
 
@@ -15,106 +16,186 @@ The goal of this lab is to compromise the "Doomsday: 1" VulnHub machine, disable
 |---|---|
 | Attacker machine | Kali Linux (VirtualBox) |
 | Target — Control Server | `192.168.56.105` (hostname: `stheno`) |
-| Target — Doomsday Server | `192.168.56.107` (hostname: `HereBeICBMs`, firewalled by design) |
-| Network | VirtualBox Host-Only Adapter |
+| Target — Doomsday Server | `192.168.56.107` / internal `10.50.150.x` segment (hostname: `HereBeICBMs`, firewalled by design) |
+| Network | VirtualBox Host-Only Adapter (`192.168.56.0/24`) |
 
-Both target VMs must be powered on simultaneously, per the official challenge design — the Doomsday Server is intentionally unreachable directly and is only relevant to the Control Server's internal logic.
+Both target VMs ("Doomsday CTF Control Server" and "Doomsday CTF Doomsday Server") must be powered on simultaneously, per the official challenge design. The attacker machine has no route to the `10.50.150.x` segment — this is confirmed intentional (see Section 6).
 
 ## 3. Reconnaissance
 
 ### 3.1 Port / Service Scanning
-- Full-port `nmap` scans were run against both `.105` and `.107`.
-- `.105` exposes a web application (Apache 2.4.38 on Debian, PHP).
-- `.107` is confirmed unreachable from the attacker network, consistent with the challenge's documented design.
+
+Full TCP port scan against the Control Server:
+
+```
+nmap -sV -p- 192.168.56.105
+```
+
+| Port | State | Service | Notes |
+|---|---|---|---|
+| 22/tcp | open | ssh | OpenSSH 7.9p1 Debian 10+deb10u1 |
+| 80/tcp | open | http | Apache httpd 2.4.38 (Debian) |
+| 110/tcp | open | pop3 | **Decoy/trap service — see Section 6.1** |
+| 30109/tcp | open | unknown | Custom service, banner `"Verison Out Of Date"` (sic) — unresolved, see Section 6.2 |
 
 ### 3.2 Directory Enumeration
-`gobuster` scans (dirbuster medium wordlist + a custom theme-targeted wordlist) against `http://192.168.56.105/` identified:
+
+`gobuster` against `http://192.168.56.105/` (dirb common wordlist, extensions `php,txt,html`):
+
+```
+gobuster dir -u http://192.168.56.105 -w /usr/share/wordlists/dirb/common.txt -x php,txt,html
+```
 
 | Path | Status | Notes |
 |---|---|---|
-| `/login/` | 200 | Stheno Corporation Login Portal |
-| `/resources/` | 301 | Directory listing exposed — fonts, logos, `countdown.js`, `earth.jpg` |
-| `/javascript/` | 301 | Listing forbidden (403); `jquery/` subfolder confirmed, contains stock jQuery library only |
-| `/phpmyadmin/` | 301 | phpMyAdmin instance present |
-| `flag.php` | 200 | Flag endpoint (not yet retrievable — see Section 5) |
-
-A broad wordlist targeting admin/CTF-themed terms (`admin`, `dashboard`, `panel`, `control`, `api`, `config`, `backup`, `db`, `database`, `launch`, `device(s)`, `disable`, `disarm`, `status`, `countdown`, `icbm`, `stheno`) returned **no additional hits** at the web root.
+| `/login/` | 301 | Stheno Corporation Login Portal |
+| `/resources/` | 301 | Directory listing — fonts, logos, `countdown.js`, `earth.jpg`; flagged for further manual review (config/backup files not yet confirmed) |
+| `/javascript/` | 301 | jQuery library only |
+| `/phpmyadmin/` | 301 | phpMyAdmin instance present and responding (200 OK on probe) — valid MySQL credentials not yet found |
+| `flag.php` | 200 | Returns `"CTF has not been completed yet, keep going and check back here later"` — confirms challenge is not yet solved |
 
 ### 3.3 Client-Side Analysis
-- `countdown.js` implements a **client-side display only** countdown timer. It reads an initial seconds value from a hidden form field (`#time`) and decrements it locally for UX.
-- Viewing the homepage source confirmed the actual countdown value is **computed server-side** and injected into the page HTML on each load (e.g. `<input id="time" type="hidden" name="time" value="20949">`). This means the real "doomsday device" state is tracked server-side (likely in PHP/MySQL), not something that can be altered by manipulating client-side JavaScript.
+- `countdown.js` implements a **client-side display only** countdown timer, reading an initial seconds value from a hidden form field (`#time`) and decrementing it locally for UX.
+- The actual countdown value is **computed server-side** and injected into the page HTML on each load. The real "doomsday device" state is tracked server-side (PHP/MySQL), not alterable via client-side JavaScript manipulation.
 
 ## 4. Vulnerability: SQL Injection (Authentication Bypass)
 
 **Endpoint:** `http://192.168.56.105/login/index.php`
 **Parameter:** `username` (POST)
 
-**Confirmed payload:**
+**Confirmed working payload:**
 ```
-Username: ' OR '1'='1' -- 
+Username: ' OR '1'='1' #
 Password: x
 ```
+
+**Important fix:** an early attempt using the SQL comment terminator `-- ` (dash-dash-space) consistently failed — all boolean tests silently evaluated as false regardless of the actual truth value, because the trailing `-- ` was being trimmed somewhere in transit (likely the input field). Switching the comment terminator to `#` resolved this completely and is the terminator used throughout all payloads below.
 
 This bypasses authentication and returns **"Account Type: Administrator"**, confirming the login query is vulnerable to SQL injection.
 
 ### 4.1 Behaviour of the Oracle
-The application does not reflect raw query results back to the page. Instead, it performs a PHP-side string comparison against the literal value `'admin'` and displays either **"Administrator"** or **"Unknown"** accordingly. This means:
-- Classic UNION-based data extraction (reflecting arbitrary query output) **does not work**, since nothing from the query is ever echoed directly.
-- The vulnerability is exploitable only via **boolean-based blind SQL injection** — the response changes shape ("Administrator" vs. not) depending on whether an injected condition evaluates true or false.
+The application does not reflect raw query results back to the page. It performs a PHP-side string comparison and displays either **"Administrator"** or an error, depending on the matched account. This means:
+- Classic UNION-based data extraction does not work, since nothing from the query is ever echoed directly.
+- The vulnerability is exploitable only via **boolean-based blind SQL injection**.
 
 ### 4.2 Why `sqlmap` Fails to Auto-Detect This Injection
-`sqlmap` was run with multiple configurations:
-- `--technique=U` (UNION-based), tuned with `--union-cols`, `--prefix`, `--suffix`, `--level=5 --risk=3` — failed. UNION detection relies on reflected markers (NULL columns, random numbers) which this application never produces.
-- `--technique=B` (boolean-based blind) with `--string="Administrator"`, `--level=5 --risk=3` — also failed. `sqlmap`'s generic boolean-blind payloads test standard WHERE-clause truth conditions (e.g. `AND '1'='1'`), which do not align with this application's custom oracle (an exact string-equality check against `'admin'`, not raw row truthiness).
+`sqlmap` was run with multiple configurations (`--technique=U`, `--technique=B` with `--level=5 --risk=3`) and failed to detect the injection in both modes. This application's oracle shape (a custom string-equality check, not raw row truthiness) falls outside `sqlmap`'s default heuristics — exploitation required a **custom, manually written boolean-based blind extraction script**.
 
-**Conclusion:** this specific injection's oracle shape falls outside `sqlmap`'s default heuristics. Exploitation requires a **custom, manually written boolean-based blind extraction script**.
+### 4.3 The "Query Email" Injection Point
+After bypassing login, the Administrator page exposes a **"Query Email"** feature. Initial DevTools inspection revealed:
+- **Request:** `POST http://192.168.56.105/login/index.php`
+- **Parameters:** `qUser` (injectable) and `search` (fixed value `Query Email`)
+- **Critical discovery:** this endpoint is only reachable *after* authentication — an anonymous/session-less request simply returns the default pre-login form, ignoring `qUser` entirely. The extraction script therefore uses `requests.Session()`: it first POSTs the login bypass to establish an authenticated session cookie, then reuses that session for every subsequent `qUser` injection.
+- **Oracle:** the response contains the string `"Displaying User Infomation"` (sic) when the injected condition is true, and an error message otherwise.
 
-### 4.3 Dead Ends Investigated
-- The Administrator-level page reached via the bypass exposes only a "Query Email" feature (`qUser` parameter), which is **not** SQL-injectable (hardcoded PHP lookup; `admin` is the only valid username, returning `admin@stheno.org`). No hidden controls, comments, or additional forms were found in the page source.
-- `/phpmyadmin/` is reachable, but no valid MySQL credentials have been found. Attempts included: `root`/(blank — explicitly rejected by phpMyAdmin's `AllowNoPassword` setting), `root`/`toor`, `root`/`stheno`, `root`/`doomsday`, `root`/`password`, `root`/`medusa`, `root`/`gorgon`.
+### 4.4 Custom Extraction Script (Python)
 
-## 5. Evidence
+A binary-search character-extraction script was built incrementally (`extract.py`), using:
+- `test_condition(payload)` — submits a `qUser` payload through the authenticated session and checks for the true-condition marker string.
+- `find_character(position, subquery)` — binary search over `ASCII(SUBSTRING((subquery), position, 1))` to recover one character at a time (0–255 range).
+- `extract_string(max_length, subquery)` — loops `find_character` across positions to recover a full string.
+
+Example payload shape:
+```sql
+' OR ASCII(SUBSTRING((SELECT database()), 1, 1)) > 100 #
+```
+
+### 4.5 Extracted Data
+
+| Item | Value |
+|---|---|
+| Database name | `users` |
+| Table count | 1 |
+| Table name | `users` |
+| Columns | `username`, `password`, `accountType`, `email` |
+| Row count | 8 |
+
+**Account survey** (via `SELECT username/accountType FROM users LIMIT 1 OFFSET {i}`):
+
+| # | Username | accountType | Notes |
+|---|---|---|---|
+| 0 | `SOP` | `-1` | Non-standard negative accountType — stands out from the normal 1/2 pattern, suspected elevated/special account; email field empty |
+| 1 | `ella` | `2` | Regular user |
+| 2–6 | *(5 more users)* | `2` | Regular users, not yet individually extracted |
+| 7 | `admin` | `1` | Administrator; email `admin@stheno.org` |
+
+**Password hashes extracted** (format: MD5, 32 hex chars — confirmed via `hashid`):
+
+| Username | Hash | Cracking status |
+|---|---|---|
+| `admin` | `bf1a7aeafa06d484cc8629c2b29681b5` | **Not cracked.** Attempted: rockyou.txt (plain, via John the Ripper after hashcat failed on VM memory limits), rockyou.txt + `--rules`, themed wordlist (stheno/medusa/gorgon/doomsday/euryale + variants), Hydra online brute-force against POP3 (see 6.1 — inconclusive due to decoy behaviour) |
+| `SOP` | `342156c488b0c89d77cbaf1072a2d429` | **Not cracked.** Same wordlists/rules attempted as above, plus an expanded SOP/doomsday-themed list (`sop`, `protocol`, `activate`, `deactivate`, `shutdown`, `override`, `failsafe`, `countdown`, etc.) |
+
+### 4.6 Dead Ends Investigated
+- The "Query Email" feature's page source contains no hidden links, comments, or additional controls — confirmed via View Page Source. Only the one `qUser` form exists.
+- `/phpmyadmin/` is reachable but no valid MySQL credentials have been found yet. Attempted: `root`/blank, `root`/`root`, `root`/`toor`.
+- A bookmark found in the attacker browser labelled **"Admin Dashboard"** pointed to `http://10.50.150.178/index.html` — unreachable from the Kali attacker network (`192.168.56.x`). This strongly suggests the Control Server is dual-homed (also connected to the `10.50.150.x` segment where the real device-control dashboard lives), and that reaching it requires either a pivot/SSRF through the Control Server itself or command execution on that host.
+
+## 5. SSH (Port 22)
+
+Host key for `192.168.56.105` was accepted (`ssh sop@192.168.56.105`), confirming the SSH daemon accepts connections. Password authentication has not yet been tested with a valid credential — the `SOP` account's cracked password (once found) is the natural candidate, since the username matches a Linux-style account name rather than a typical web-app username.
+
+## 6. Other Services Investigated
+
+### 6.1 Port 110 — POP3 "Trap" Service
+`USER admin` returns `+OK`, suggesting a valid username. However, careful manual testing (one command at a time, confirming each response before sending the next) revealed:
+```
+USER admin
++OK
+PASS <any value>
++OK
+-ERR Auth Failed
+```
+The server briefly returns `+OK` after any password, then immediately kills the session with `-ERR Auth Failed`. This is a deliberate decoy: an automated Hydra brute-force run against this service reported "16 valid passwords found" for *every* password tried, because Hydra's success detection only saw the first `+OK` and didn't notice the follow-up rejection. **Conclusion: no password actually grants POP3 access; this service appears designed to waste attacker time and should be deprioritised.**
+
+### 6.2 Port 30109 — Unidentified Custom Service
+Connecting via `nc 192.168.56.105 30109` returns a single line, `"Verison Out Of Date"` (typo preserved from the service itself), then the connection closes. Piping input immediately (`echo "help" | nc ...`) produces the same single-line response with no further interaction observed. Not yet resolved — possible leads not yet tried: longer connection timeouts (`nc -w`), raw byte/protocol fuzzing, or checking whether this port is only meaningful after another step unlocks it.
+
+## 7. Evidence
+
+Screenshots 1–9 below were captured during the initial reconnaissance and sqlmap-failure phase, before the custom extraction script was built:
 
 **1. Initial attempt — network issue surfaces**
-`extract.sh` missing and `sqlmap` failing with "No route to host", before the VM network issue was diagnosed.
 ![Initial sqlmap network issue](screenshots/01-initial-sqlmap-network-issue.png)
 
 **2. Both target VMs confirmed running**
-VirtualBox Manager showing both "Doomsday CTF Control Server" and "Doomsday CTF Doomsday Server" powered on simultaneously, as the challenge requires.
 ![Both VMs running](screenshots/02-vm-list-both-running.png)
 
 **3. Connectivity failure diagnosed**
-`ping -c 3 192.168.56.105` returning "Destination Host Unreachable" — the connectivity issue before the VM reset fix.
 ![Ping host unreachable](screenshots/03-ping-host-unreachable.png)
 
 **4. Directory enumeration results**
-Full `gobuster` scan showing `/login/`, `/resources/`, `/javascript/`, `/phpmyadmin/`, `flag.php`, plus manual recon of the `qUser` parameter.
 ![Gobuster results](screenshots/04-gobuster-results.png)
 
 **5. Network interface diagnosis**
-`ip a` output captured while troubleshooting the connectivity issue.
 ![Network diagnosis](screenshots/05-network-diagnosis-ip-a.png)
 
 **6. sqlmap UNION-based attempt — failed**
-`sqlmap --technique=U` concluding the `username` parameter "does not seem to be injectable".
 ![sqlmap UNION fail](screenshots/06-sqlmap-union-fail.png)
 
 **7. sqlmap boolean-blind attempt — failed**
-`sqlmap --technique=B`, tuned with `--level=5 --risk=3 --dbms=mysql`, also concluding not injectable.
 ![sqlmap boolean-blind fail](screenshots/07-sqlmap-boolean-blind-fail.png)
 
 **8. phpMyAdmin discovered, credentials not yet found**
-phpMyAdmin login page and "Access denied for user 'root'@'localhost'" after credential guesses.
 ![phpMyAdmin access denied](screenshots/08-phpmyadmin-access-denied.png)
 
 **9. Extraction script — draft structure**
-Pseudocode/structure for the custom blind boolean-based extraction script, drafted in Mousepad.
 ![Extraction script draft](screenshots/09-extraction-script-draft.png)
 
+*(Still to add: the manual SQLi bypass showing "Account Type: Administrator" with the `#` payload, the `extract.py` script and its successful run output showing the database/table/column/password extraction, the nmap and gobuster output screenshots from this phase, the POP3 decoy behaviour, and — once solved — the doomsday-device disable step and the final flag.)*
 
-## 6. Tools Used
+## 8. Tools Used
 
-`nmap`, `gobuster`, `sqlmap`, `Burp Suite`, Firefox DevTools, manual SQL injection testing.
+`nmap`, `gobuster`, `sqlmap`, `hydra`, `john` (John the Ripper), `hashcat`, `hashid`, `nc` (netcat), `ssh`, Firefox DevTools, a custom Python blind boolean-based SQL injection extraction script, manual testing throughout.
+
+## 9. Open Items / Next Steps
+
+- [ ] Crack or otherwise obtain the plaintext password for `admin` and/or `SOP` (current wordlists exhausted; may require a custom/larger wordlist or a different approach entirely).
+- [ ] Determine how to reach the `10.50.150.178` internal dashboard — likely requires a pivot through the Control Server (SSRF in the web app, or command execution leading to a tunnel/proxy).
+- [ ] Resolve the port 30109 custom service — currently only returns a static banner.
+- [ ] Manually review `/resources/` directory listing contents for exposed config/backup files that might contain real MySQL or application credentials.
+- [ ] Extract remaining user rows (2–6) and their password hashes in case one has a crackable password.
+- [ ] Once device-disable mechanism is found and triggered, retrieve the flag from `/flag.php`.
 
 ---
 *This report documents reconnaissance and vulnerability analysis performed in a controlled, isolated lab environment (VirtualBox host-only network) for coursework purposes only.*
