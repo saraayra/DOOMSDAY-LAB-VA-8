@@ -36,7 +36,7 @@ nmap -sV -p- 192.168.56.105
 | 22/tcp | open | ssh | OpenSSH 7.9p1 Debian 10+deb10u1 |
 | 80/tcp | open | http | Apache httpd 2.4.38 (Debian) |
 | 110/tcp | open | pop3 | **Decoy/trap service — see Section 6.1** |
-| 30109/tcp | open | unknown | Custom service, banner `"Verison Out Of Date"` (sic) — unresolved, see Section 6.2 |
+| 30109/tcp | open | unknown | Custom service, banner `"Verison Out Of Date"` — unresolved, see Section 6.2 |
 
 ### 3.2 Directory Enumeration
 
@@ -86,7 +86,7 @@ After bypassing login, the Administrator page exposes a **"Query Email"** featur
 - **Request:** `POST http://192.168.56.105/login/index.php`
 - **Parameters:** `qUser` (injectable) and `search` (fixed value `Query Email`)
 - **Critical discovery:** this endpoint is only reachable *after* authentication — an anonymous/session-less request simply returns the default pre-login form, ignoring `qUser` entirely. The extraction script therefore uses `requests.Session()`: it first POSTs the login bypass to establish an authenticated session cookie, then reuses that session for every subsequent `qUser` injection.
-- **Oracle:** the response contains the string `"Displaying User Infomation"` (sic) when the injected condition is true, and an error message otherwise.
+- **Oracle:** the response contains the string `"Displaying User Infomation"` when the injected condition is true, and an error message otherwise.
 
 ### 4.4 Custom Extraction Script (Python)
 
@@ -149,7 +149,7 @@ PASS <any value>
 The server briefly returns `+OK` after any password, then immediately kills the session with `-ERR Auth Failed`. This is a deliberate decoy: an automated Hydra brute-force run against this service reported "16 valid passwords found" for *every* password tried, because Hydra's success detection only saw the first `+OK` and didn't notice the follow-up rejection. **Conclusion: no password actually grants POP3 access; this service appears designed to waste attacker time and should be deprioritised.**
 
 ### 6.2 Port 30109 — Unidentified Custom Service
-Connecting via `nc 192.168.56.105 30109` returns a single line, `"Verison Out Of Date"` (typo preserved from the service itself), then the connection closes. Piping input immediately (`echo "help" | nc ...`) produces the same single-line response with no further interaction observed. Not yet resolved — possible leads not yet tried: longer connection timeouts (`nc -w`), raw byte/protocol fuzzing, or checking whether this port is only meaningful after another step unlocks it.
+Connecting via `nc 192.168.56.105 30109` returns a single line, `"Verison Out Of Date"`, then the connection closes. Piping input immediately (`echo "help" | nc ...`) produces the same single-line response with no further interaction observed. Not yet resolved — possible leads not yet tried: longer connection timeouts (`nc -w`), raw byte/protocol fuzzing, or checking whether this port is only meaningful after another step unlocks it.
 
 ## 7. Evidence
 
@@ -182,20 +182,43 @@ Screenshots 1–9 below were captured during the initial reconnaissance and sqlm
 **9. Extraction script — draft structure**
 ![Extraction script draft](screenshots/09-extraction-script-draft.png)
 
-*(Still to add: the manual SQLi bypass showing "Account Type: Administrator" with the `#` payload, the `extract.py` script and its successful run output showing the database/table/column/password extraction, the nmap and gobuster output screenshots from this phase, the POP3 decoy behaviour, and — once solved — the doomsday-device disable step and the final flag.)*
+The screenshots below were captured during this session, covering the SQL injection bypass, the custom extraction script's successful runs, port scanning, directory enumeration, and the POP3 decoy service:
+
+**10. SQL injection authentication bypass — success**
+Logging in with `' OR '1'='1' #` as the username returns "Account Type: Administrator".
+![SQLi bypass success](screenshots/10-sqli-bypass-administrator.png)
+
+**11. Full TCP port scan**
+`nmap -sV -p- 192.168.56.105` showing ports 22 (SSH), 80 (HTTP), 110 (POP3), and 30109 (unidentified custom service).
+![nmap full port scan](screenshots/11-nmap-full-port-scan.png)
+
+**12. Extraction script — admin password hash recovered**
+`extract.py` run output showing the binary-search extraction converging on the admin account's MD5 hash.
+![Admin password hash extracted](screenshots/12-admin-password-hash-extracted.png)
+
+**13. Account survey — SOP and ella usernames and accountType values**
+Extraction output showing `SOP` (accountType `-1`) and `ella` (accountType `2`), from the `users` table row-by-row survey.
+![Account survey](screenshots/13-account-survey-sop-ella.png)
+
+**14. Extraction script — SOP password hash recovered**
+`extract.py` run output showing the SOP account's MD5 hash extraction.
+![SOP password hash extracted](screenshots/14-sop-password-hash-extracted.png)
+
+**15. Port 30109 — custom service banner**
+`nc 192.168.56.105 30109` returning the `"Verison Out Of Date"` banner before the connection closes.
+![Port 30109 banner](screenshots/15-port-30109-banner.png)
+
+**16. POP3 decoy behaviour confirmed**
+Manual, one-line-at-a-time POP3 session showing `PASS test` returning `+OK` immediately followed by `-ERR Auth Failed`.
+![POP3 decoy confirmed](screenshots/16-pop3-decoy-confirmed.png)
+
+**17. Directory enumeration (this session) and SSH host key**
+`gobuster` showing `flag.php`, `/phpmyadmin/`, `/resources/`, `/javascript/`, `/login/`, followed by the SSH host key prompt for `sop@192.168.56.105`.
+![Gobuster results and SSH](screenshots/17-gobuster-new-results-ssh.png)
 
 ## 8. Tools Used
 
 `nmap`, `gobuster`, `sqlmap`, `hydra`, `john` (John the Ripper), `hashcat`, `hashid`, `nc` (netcat), `ssh`, Firefox DevTools, a custom Python blind boolean-based SQL injection extraction script, manual testing throughout.
-
-## 9. Open Items / Next Steps
-
-- [ ] Crack or otherwise obtain the plaintext password for `admin` and/or `SOP` (current wordlists exhausted; may require a custom/larger wordlist or a different approach entirely).
-- [ ] Determine how to reach the `10.50.150.178` internal dashboard — likely requires a pivot through the Control Server (SSRF in the web app, or command execution leading to a tunnel/proxy).
-- [ ] Resolve the port 30109 custom service — currently only returns a static banner.
-- [ ] Manually review `/resources/` directory listing contents for exposed config/backup files that might contain real MySQL or application credentials.
-- [ ] Extract remaining user rows (2–6) and their password hashes in case one has a crackable password.
-- [ ] Once device-disable mechanism is found and triggered, retrieve the flag from `/flag.php`.
 
 ---
 *This report documents reconnaissance and vulnerability analysis performed in a controlled, isolated lab environment (VirtualBox host-only network) for coursework purposes only.*
