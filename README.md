@@ -75,19 +75,41 @@ The application does not reflect raw query results back to the page. Instead, it
 
 ## 5. Evidence
 
-Screenshots are in the `screenshots/` folder alongside this README.
+**1. Initial attempt — network issue surfaces**
+`extract.sh` missing and `sqlmap` failing with "No route to host", before the VM network issue was diagnosed.
+![Initial sqlmap network issue](screenshots/01-initial-sqlmap-network-issue.png)
 
-| # | File | Shows |
-|---|---|---|
-| 1 | `screenshots/01-initial-sqlmap-network-issue.png` | Early attempt showing `extract.sh` missing and `sqlmap` failing with "No route to host", before the VM network issue was diagnosed |
-| 2 | `screenshots/02-vm-list-both-running.png` | VirtualBox Manager confirming both "Doomsday CTF Control Server" and "Doomsday CTF Doomsday Server" VMs powered on simultaneously |
-| 3 | `screenshots/03-ping-host-unreachable.png` | `ping -c 3 192.168.56.105` returning "Destination Host Unreachable" — the connectivity issue before the VM reset fix |
-| 4 | `screenshots/04-gobuster-results.png` | Full `gobuster` scan results showing `/login/`, `/resources/`, `/javascript/`, `/phpmyadmin/`, `flag.php`, plus manual recon of the `qUser` parameter |
-| 5 | `screenshots/05-network-diagnosis-ip-a.png` | `ip a` / network interface diagnosis run while troubleshooting the connectivity issue |
-| 6 | `screenshots/06-sqlmap-union-fail.png` | `sqlmap --technique=U` run concluding the `username` parameter "does not seem to be injectable" |
-| 7 | `screenshots/07-sqlmap-boolean-blind-fail.png` | `sqlmap --technique=B` (boolean-based blind) run, tuned with `--level=5 --risk=3 --dbms=mysql`, also concluding not injectable |
-| 8 | `screenshots/08-phpmyadmin-access-denied.png` | phpMyAdmin login page and "Access denied for user 'root'@'localhost'" after credential guesses |
-| 9 | `screenshots/09-extraction-script-draft.png` | Draft pseudocode/structure for the custom blind boolean-based extraction script, written in Mousepad |
+**2. Both target VMs confirmed running**
+VirtualBox Manager showing both "Doomsday CTF Control Server" and "Doomsday CTF Doomsday Server" powered on simultaneously, as the challenge requires.
+![Both VMs running](screenshots/02-vm-list-both-running.png)
+
+**3. Connectivity failure diagnosed**
+`ping -c 3 192.168.56.105` returning "Destination Host Unreachable" — the connectivity issue before the VM reset fix.
+![Ping host unreachable](screenshots/03-ping-host-unreachable.png)
+
+**4. Directory enumeration results**
+Full `gobuster` scan showing `/login/`, `/resources/`, `/javascript/`, `/phpmyadmin/`, `flag.php`, plus manual recon of the `qUser` parameter.
+![Gobuster results](screenshots/04-gobuster-results.png)
+
+**5. Network interface diagnosis**
+`ip a` output captured while troubleshooting the connectivity issue.
+![Network diagnosis](screenshots/05-network-diagnosis-ip-a.png)
+
+**6. sqlmap UNION-based attempt — failed**
+`sqlmap --technique=U` concluding the `username` parameter "does not seem to be injectable".
+![sqlmap UNION fail](screenshots/06-sqlmap-union-fail.png)
+
+**7. sqlmap boolean-blind attempt — failed**
+`sqlmap --technique=B`, tuned with `--level=5 --risk=3 --dbms=mysql`, also concluding not injectable.
+![sqlmap boolean-blind fail](screenshots/07-sqlmap-boolean-blind-fail.png)
+
+**8. phpMyAdmin discovered, credentials not yet found**
+phpMyAdmin login page and "Access denied for user 'root'@'localhost'" after credential guesses.
+![phpMyAdmin access denied](screenshots/08-phpmyadmin-access-denied.png)
+
+**9. Extraction script — draft structure**
+Pseudocode/structure for the custom blind boolean-based extraction script, drafted in Mousepad.
+![Extraction script draft](screenshots/09-extraction-script-draft.png)
 
 *(Add further screenshots here — e.g. the manual SQLi bypass showing "Account Type: Administrator", the countdown source, and the final flag — as you complete the remaining steps.)*
 
