@@ -111,7 +111,6 @@ phpMyAdmin login page and "Access denied for user 'root'@'localhost'" after cred
 Pseudocode/structure for the custom blind boolean-based extraction script, drafted in Mousepad.
 ![Extraction script draft](screenshots/09-extraction-script-draft.png)
 
-*(Add further screenshots here — e.g. the manual SQLi bypass showing "Account Type: Administrator", the countdown source, and the final flag — as you complete the remaining steps.)*
 
 ## 6. Tools Used
 
